@@ -129,11 +129,6 @@ font-size:13px;font-weight:700;color:#fff}
 .gauge{position:relative;height:8px;border-radius:4px;background:var(--soft);margin:10px 0 4px}
 .gauge b{position:absolute;top:0;height:8px;opacity:.38}.gauge b:first-child{border-radius:4px 0 0 4px}.gauge b:last-of-type{border-radius:0 4px 4px 0}
 .gauge i{position:absolute;top:-4px;width:4px;height:16px;border-radius:2px;background:var(--fg);transform:translateX(-50%);box-shadow:0 0 0 2px var(--card)}
-.sw{position:relative;width:52px;height:30px;display:inline-block;flex:none}.sw input{opacity:0;width:0;height:0}
-.sw span{position:absolute;inset:0;border-radius:15px;background:var(--line);transition:background .2s;cursor:pointer}
-.sw span:before{content:"";position:absolute;width:24px;height:24px;left:3px;top:3px;border-radius:50%;background:#fff;transition:transform .2s;box-shadow:0 1px 3px rgba(0,0,0,.25)}
-.sw input:checked+span{background:var(--green)}.sw input:checked+span:before{transform:translateX(22px)}
-.btn2{padding:9px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .q{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.35}
 .q i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
@@ -552,8 +547,7 @@ function sleepWeek(idx) {
   const wake = median(nights.map(x => tod(x.end))), bed = median(nights.map(x => tod(x.start))), awake = mean(nights.map(x => x.inbed - x.asleep)) || 15;
   const tonightNeed = needAfter(idx).total;
   return {nights, debt, avg: mean(nights.map(x => x.asleep)), regBed: sd(nights.map(x => tod(x.start))), regWake: sd(nights.map(x => tod(x.end))),
-    wake, bed, awake, bedtime: wake == null ? null : wake - tonightNeed - awake, tonightNeed,
-    wakeIfUsualBed: bed == null ? null : bed + tonightNeed + awake};  // réveil conseillé si tu te couches à ton heure habituelle
+    wake, bed, awake, bedtime: wake == null ? null : wake - tonightNeed - awake, tonightNeed};
 }
 const STAGE = {W: ['Éveil', '--line'], R: ['Paradoxal (REM)', '--violet'], L: ['Léger', '--z2'], D: ['Profond', '#2c3e9e']};
 const stageColor = k => STAGE[k][1].startsWith('--') ? css(STAGE[k][1]) : STAGE[k][1];
@@ -608,7 +602,6 @@ function viewDay(idx) {
     <a class="ring" href="#/sommeil/${d.date}">${ring(Math.min(sleepPct || 0, 100) / 100, css('--violet'), sleepPct == null ? '—' : sleepPct + ' %', d.sleep == null ? '' : hm(d.sleep))}<div class="lbl">Sommeil</div><div class="sub">${d.sleep == null ? 'pas de nuit' : 'performance'}</div>${qualLine('sleepH', idx)}</a>
   </div>
   ${ins.out.length ? `<div class="card"><h2><span>Bilan du jour</span></h2>${ins.out.map(i => `<div class="insight"><span class="ic" style="background:${i.color}">${i.icon}</span><div>${i.text}</div></div>`).join('')}</div>` : ''}
-  ${idx === D.days.length - 1 ? (w => alarmCard(w.wakeIfUsualBed != null ? hhmm(w.wakeIfUsualBed) : null))(sleepWeek(idx)) : ''}
   ${(a => a ? `<a class="card" href="#/age"><h2><span>Âge physiologique ›</span><span>${a.days < 30 ? 'provisoire' : '30 derniers jours'}</span></h2>
     <div style="display:flex;align-items:baseline;gap:10px"><span class="big" style="font-size:34px">${fmt(a.bio, 1)}</span><span class="delta ${a.diff < 0 ? 'good' : a.diff > 0 ? 'bad' : ''}">ans · ${a.diff < 0 ? fmt(-a.diff, 1) + ' ans de moins' : a.diff > 0 ? fmt(a.diff, 1) + ' ans de plus' : 'égal'} que ton âge réel (${a.real})</span></div></a>` : '')(bioAge())}
   <div class="grid">${['hrv', 'rhr', 'stress', 'resp', 'spo2', 'temp', 'vo2', 'steps'].map(k => tile(k, idx)).join('')}</div>
@@ -694,8 +687,7 @@ function viewSleep(idx) {
   const d = D.days[idx], n = nightOf(d.date), w = sleepWeek(idx);
   const plan = idx === D.days.length - 1 && w.bedtime != null ? `<div class="card"><h2><span>Ce soir</span></h2><div class="stats" style="margin:0">
     ${statBox('Coucher conseillé', hhmm(w.bedtime))}${statBox('Lever habituel', hhmm(w.wake))}${statBox('Sommeil visé', hm(w.tonightNeed))}</div>
-    <p class="desc">Ton besoin de cette nuit (base ${hm(personalNeed().min)} + effort du jour + dette + journal − siestes), plus le temps que tu passes éveillé au lit.</p></div>
-    ${alarmCard(w.wakeIfUsualBed != null ? hhmm(w.wakeIfUsualBed) : null)}` : '';
+    <p class="desc">Ton besoin de cette nuit (base ${hm(personalNeed().min)} + effort du jour + dette + journal − siestes), plus le temps que tu passes éveillé au lit.</p></div>` : '';
   if (!n) return navDate('sommeil', idx) + `<div class="card empty">Pas de nuit enregistrée pour ce jour.</div>${plan}${idealCard()}
     <div class="card"><h2><span>Sommeil · 30 jours</span></h2>${dailyChart('sleepH', idx, 30, {ref: personalNeed().min / 60, refLabel: 'besoin'})}</div>`;
   const need = needFor(idx), pct = Math.round(n.asleep / need.total * 100), a = epochMin(n.start), cons = consistency(idx);
@@ -770,49 +762,6 @@ function toggleJ(date, k, el) {
   el.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', a.has(c.dataset.k)));
 }
 
-// ---------- réveil WHOOP (seulement dans l'appli iPhone, qui parle au bracelet)
-// Heure de réveil si tu t'endors maintenant : maintenant + besoin de la nuit + temps d'endormissement habituel.
-// Avant midi, la « veille » est le jour précédent (ex. couché à 5 h après une soirée notée la veille).
-window.WHOOP_ALARM_TARGET = () => {
-  if (!D.days.length) return null;
-  const i = new Date().getHours() < 12 && D.days.length > 1 ? D.days.length - 2 : D.days.length - 1;
-  return Math.floor(Date.now() / 1000 + (needAfter(i).total + (sleepWeek(i).awake || 15)) * 60);
-};
-function alarmCard(suggest) {
-  if (!window.WHOOP_ALARM) return '';
-  const al = window.D_ALARM || {on: false, repeat: true, time: suggest || '07:00'};
-  const active = al.on && (al.repeat || (al.ts && al.ts * 1000 > Date.now())), when = al.ts ? new Date(al.ts * 1000) : null;
-  const tin = (id, v) => `<input id="${id}" type="time" value="${v}" style="font:inherit;font-size:15px;padding:4px 8px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)">`;
-  return `<div class="card"><h2><span>⏰ Réveil WHOOP</span><span>le bracelet vibre</span></h2>
-    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-      <input id="alt" type="time" value="${al.time || suggest || '07:00'}" style="font:inherit;font-size:30px;font-weight:650;padding:4px 10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--fg)">
-      <label class="sw"><input id="alon" type="checkbox" ${active ? 'checked' : ''} onchange="alarmSet()"><span></span></label>
-      <span class="delta">${active ? `activé${when ? ' · ' + when.toLocaleString('fr-FR', {weekday: 'long', hour: '2-digit', minute: '2-digit'}) : ''}${al.shifted ? ' <b>(décalé : coucher tardif)</b>' : ''}` : 'désactivé'}</span></div>
-    <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:13px"><input id="alrep" type="checkbox" ${al.repeat !== false ? 'checked' : ''}> Répéter chaque jour (reprogrammé à chaque synchro)</label>
-    <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:13px;flex-wrap:wrap"><input id="aladapt" type="checkbox" ${al.adapt ? 'checked' : ''}>
-      Adapter à mon heure de coucher, au plus tard à ${tin('allim', al.latest || '11:00')}</label>
-    <p class="desc" style="margin-top:4px">Ouvre l’appli juste avant de dormir : si tu te couches tard, le réveil est décalé pour que tu dormes ton besoin (sans dépasser la limite), puis revient à ton heure habituelle le lendemain.</p>
-    ${suggest ? `<p class="desc" style="margin-top:8px">Pour dormir ton besoin en te couchant à ton heure habituelle : réveil vers <b>${suggest}</b>
-      · <a href="javascript:void 0" style="text-decoration:underline" onclick="document.getElementById('alt').value='${suggest}'">utiliser cette heure</a></p>` : ''}
-    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn2" onclick="alarmSet(true)">Enregistrer l’heure</button><button class="btn2" onclick="alarmTest()">Tester la vibration</button></div></div>`;
-}
-async function alarmSet(save) {
-  const box = document.getElementById('alon'), on = save ? true : box.checked;
-  if (window.__syncing) { sheet('Réveil', ['Attends la fin de la synchro puis réessaie.']); box.checked = !box.checked; return setTimeout(() => sheet('', [], false), 3000); }
-  try {
-    sheet('Réveil', ['Connexion au bracelet…']);
-    window.D_ALARM = await window.WHOOP_ALARM(on ? 'set' : 'off', {time: document.getElementById('alt').value, repeat: document.getElementById('alrep').checked,
-      adapt: document.getElementById('aladapt').checked, latest: document.getElementById('allim').value});
-    sheet(on ? 'Réveil activé ✓' : 'Réveil désactivé ✓', [on ? 'le bracelet vibrera ' + new Date(window.D_ALARM.ts * 1000).toLocaleString('fr-FR', {weekday: 'long', hour: '2-digit', minute: '2-digit'})
-      + (window.D_ALARM.shifted ? ' (décalé : coucher tardif)' : '') : 'plus aucune vibration programmée']);
-    setTimeout(() => { sheet('', [], false); route(); }, 2500);
-  } catch (e) { box.checked = !on; sheet('Réveil impossible', [e.message]); setTimeout(() => sheet('', [], false), 6000); }
-}
-async function alarmTest() {
-  try { sheet('Réveil', ['Connexion au bracelet…']); await window.WHOOP_ALARM('test'); sheet('Vibration envoyée ✓', ['Le bracelet a dû vibrer.']); }
-  catch (e) { sheet('Test impossible', [e.message]); }
-  setTimeout(() => sheet('', [], false), 4000);
-}
 const journalCard = date => `<div class="card"><h2><span>Journal du jour</span><span>coche ce que tu as fait ce jour-là</span></h2><div class="chips">
   ${JITEMS.map(([k, ic, l]) => `<span class="chip ${(JOURNAL[date] || []).includes(k) ? 'on' : ''}" data-k="${k}" onclick="toggleJ('${date}','${k}',this)">${ic} ${l}</span>`).join('')}</div>
   <p class="desc" style="margin-top:10px">Chaque habitude est comparée à ta Recovery du lendemain : l’effet réel apparaît dans Tendances après 3 jours avec et 3 jours sans.</p></div>`;
@@ -1076,7 +1025,7 @@ document.getElementById('foot').innerHTML = (s.last ? `Dernière synchro ${new D
   + (nextSync ? `<br>Prochaine synchro au plus tard le ${nextSync.toLocaleDateString('fr-FR', {weekday: 'long', day: 'numeric', month: 'long'})} (mémoire du bracelet ≈ 14 jours)` : '');
 route();
 </script>
-<script>window.WHOOP_VERSION='10/11/2026 08:39'</script>
+<script>window.WHOOP_VERSION='20/11/2026 10:05'</script>
 <script>
 // iphone_moteur.js - Version 100 % iPhone de l'appli WHOOP (navigateur Bluefy, Web Bluetooth).
 // Connexion directe au bracelet, téléchargement de sa mémoire, stockage dans le téléphone (IndexedDB)
@@ -1088,12 +1037,7 @@ const NOTIF = ['fd4b0003-cce1-4033-93ce-002d5875f58a', 'fd4b0004-cce1-4033-93ce-
   'fd4b0005-cce1-4033-93ce-002d5875f58a', 'fd4b0007-cce1-4033-93ce-002d5875f58a'];
 const PT_COMMAND = 35, PT_HISTORICAL = 47, PT_METADATA = 49;
 const LINK_VALID = 1, ABORT_HISTORICAL = 20, SEND_HISTORICAL = 22, HISTORICAL_RESULT = 23, GET_HELLO = 145,
-  ENTER_HF = 96, EXIT_HF = 97, SET_ALARM = 66, DISABLE_ALARM = 69, HAPTIC = 19, SET_CLOCK = 10;
-// Réveil (format décodé de l'appli officielle par whoop-vault, alarms.py / commands.py) :
-// SET_ALARM = [révision 4, emplacement, heure unix u32, millis u16, motif de vibration 12 octets]
-const ALARM_HAPTIC = [49, 49, 49, 49, 49, 49, 49, 49, 1, 0, 1, 30];   // 8 vibrations fortes, 30 s
-const TEST_HAPTIC = [1, 49, 49, 49, 49, 49, 49, 49, 49, 2, 0, 1];     // vibration immédiate (bouton test)
-const alarmPayload = ts => [4, 0, ts & 255, (ts >>> 8) & 255, (ts >>> 16) & 255, ts >>> 24, 0, 0, ...ALARM_HAPTIC];
+  ENTER_HF = 96, EXIT_HF = 97, DISABLE_ALARM = 69, SET_CLOCK = 10;
 
 // ---------------------------------------------------------------- trames (protocole Maverick)
 const CRC16 = [], CRC32 = [];
@@ -1177,12 +1121,12 @@ async function getState() { return Object.assign({}, DEFAULT_STATE, await kvGet(
 
 // Ajoute des secondes décodées : contrôle de la numérotation (trous), doublons ignorés, agrégation par minute
 const MIN_TS = 1735689600;  // 01/01/2025 : avant, l'horloge du bracelet n'est pas à l'heure (batterie vidée)
-function ingest(recs, state, map) {
+function ingest(recs, state, map, bad = null) {
   let dup = 0, gaps = 0, added = 0, invalid = 0, resets = 0;
   const maxTs = Date.now() / 1000 + 86400;
   recs.sort((a, b) => a.ts - b.ts || a.rid - b.rid);  // ordre chronologique
   for (const r of recs) {
-    if (r.ts < MIN_TS || r.ts > maxTs) { invalid++; continue; }  // date impossible : on ne la place pas au hasard
+    if (r.ts < MIN_TS || r.ts > maxTs) { invalid++; if (bad) bad.push(r); continue; }  // date impossible : mise de côté (recalée en fin de synchro)
     // Doublon = mesure déjà reçue (même heure ou plus ancienne). On ne se fie plus seulement au numéro :
     // après une batterie vide, le bracelet redémarre et renumérote ses mesures à partir de zéro.
     if (state.lastTs != null && r.ts <= state.lastTs + 0.2) { dup++; continue; }
@@ -1418,58 +1362,20 @@ async function connectWhoop(log, auto = false) {
   return {server, svc, cmd, battery};
 }
 
-// ---------------------------------------------------------------- réveil du bracelet
-const nextAt = hhmm => {  // prochaine occurrence de l'heure HH:MM (aujourd'hui ou demain)
-  const [h, m] = hhmm.split(':').map(Number), t = new Date(); t.setHours(h, m, 0, 0);
-  if (t.getTime() <= Date.now() + 60000) t.setDate(t.getDate() + 1);
-  return Math.floor(t.getTime() / 1000);
-};
-// Heure de réveil voulue : l'heure habituelle, ou plus tard si tu te couches tard (mode adapté),
-// sans dépasser la limite « au plus tard ». window.WHOOP_ALARM_TARGET (interface) donne : maintenant + besoin + endormissement.
-function desiredAlarm(al) {
-  const base = nextAt(al.time);
-  if (!al.adapt || !window.WHOOP_ALARM_TARGET) return {ts: base, shifted: false};
-  const t = window.WHOOP_ALARM_TARGET();
-  if (!t || t <= base || t - base > 12 * 3600) return {ts: base, shifted: false};
-  const [lh, lm] = (al.latest || '11:00').split(':').map(Number), lim = new Date(base * 1000); lim.setHours(lh, lm, 0, 0);
-  const latest = Math.max(base, Math.floor(lim.getTime() / 1000));
-  const ts = Math.min(Math.round(t / 60) * 60, latest);
-  return {ts, shifted: ts > base, capped: ts === latest && t > latest};
-}
-async function alarmCommand(action, opts = {}, log = () => {}) {
-  const {server, cmd} = await connectWhoop(log);
-  const send = async (c, p) => { const b = encodeCmd(c, p); cmd.writeValueWithResponse ? await cmd.writeValueWithResponse(b) : await cmd.writeValue(b); };
-  const al = Object.assign({on: false, time: '07:00', repeat: true, adapt: false, latest: '11:00', ts: null}, await kvGet('alarm'));
-  try {
-    if (action === 'set') {
-      Object.assign(al, {time: opts.time, repeat: !!opts.repeat, adapt: !!opts.adapt, latest: opts.latest || al.latest, on: true});
-      const d = desiredAlarm(al); al.ts = d.ts; al.shifted = d.shifted; await send(SET_ALARM, alarmPayload(al.ts));
-    }
-    if (action === 'off') { al.on = false; al.ts = null; await send(DISABLE_ALARM, [2, 0xFF]); }
-    if (action === 'test') await send(HAPTIC, TEST_HAPTIC);
-    await new Promise(r => setTimeout(r, 2500));  // le bracelet exécute la commande avant la déconnexion
-  } finally { try { server.disconnect(); } catch (e) {} }
-  if (action !== 'test') await kvSet('alarm', al);
-  return al;
-}
-async function maintainAlarm(send) {  // à chaque synchro : réveil répété reprogrammé + décalage si coucher tardif
+// Le réveil a été retiré de l'appli : s'il en reste un programmé dans le bracelet, on l'annule une fois.
+async function clearOldAlarm(send) {
   const al = await kvGet('alarm');
-  if (!al || !al.on) return null;
-  const passed = !al.ts || al.ts <= Date.now() / 1000 + 60;
-  if (passed && !al.repeat) return null;  // réveil ponctuel déjà sonné
-  const d = desiredAlarm(al);
-  if (!passed && Math.abs(d.ts - al.ts) < 60) return null;  // déjà à la bonne heure
-  al.ts = d.ts; al.shifted = d.shifted;
-  await send(SET_ALARM, alarmPayload(al.ts)); await kvSet('alarm', al);
-  await new Promise(r => setTimeout(r, 2000));
-  const hh = new Date(al.ts * 1000).toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'});
-  return d.shifted ? `réveil décalé à ${hh} (coucher tardif${d.capped ? ', limite atteinte' : ''})` : `réveil programmé à ${hh}`;
+  if (!al) return null;
+  if (al.on) { await send(DISABLE_ALARM, [2, 0xFF]); await new Promise(r => setTimeout(r, 1500)); }
+  await tx('kv', 'readwrite', s => { s.delete('alarm'); });
+  return al.on ? 'ancien réveil du bracelet annulé' : null;
 }
 
 async function syncBracelet(log, auto = false) {
   const {server, svc, cmd, battery} = await connectWhoop(log, auto);
-  const state = await getState(), map = new Map(), pending = [], acks = [];
-  let complete = false, last = Date.now(), chunks = 0, dropped = 0, stats = {dup: 0, gaps: 0, added: 0, invalid: 0, resets: 0}, wake = null;
+  const state = await getState(), map = new Map(), pending = [], acks = [], bad = [], lastTsBefore = state.lastTs;
+  let syncWall = Date.now() / 1000;
+  let complete = false, last = Date.now(), chunks = 0, dropped = 0, stats = {dup: 0, gaps: 0, added: 0, invalid: 0, resets: 0, repaired: 0}, wake = null;
   let firstTs = null, lastRecTs = null, recs = 0, alarmMsg = null;
   const kick = () => { if (wake) { const w = wake; wake = null; w(); } };
   const asm = NOTIF.map(() => new Reassembler());
@@ -1496,7 +1402,7 @@ async function syncBracelet(log, auto = false) {
   const send = async (c, p) => { const b = encodeCmd(c, p); cmd.writeValueWithResponse ? await cmd.writeValueWithResponse(b) : await cmd.writeValue(b); };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const flush = async () => {  // on enregistre dans le téléphone AVANT de confirmer au bracelet
-    if (pending.length) { const s = ingest(pending.splice(0), state, map); for (const k in s) stats[k] += s[k]; }
+    if (pending.length) { const s = ingest(pending.splice(0), state, map, bad); for (const k in s) stats[k] += s[k]; }
     if (map.size) { await persist(map, state); map.clear(); }
   };
   const progress = started => {  // part de la période à rattraper déjà reçue + temps restant estimé
@@ -1512,7 +1418,7 @@ async function syncBracelet(log, auto = false) {
     // SET_CLOCK = heure unix u32 + fuseau 0 (format whoop-vault, commands.py)
     const now = Math.floor(Date.now() / 1000);
     try { await send(SET_CLOCK, [now & 255, (now >>> 8) & 255, (now >>> 16) & 255, now >>> 24, 0]); } catch (e) {}
-    await send(ENTER_HF); await sleep(300); await send(SEND_HISTORICAL);
+    await send(ENTER_HF); await sleep(300); syncWall = Date.now() / 1000; await send(SEND_HISTORICAL);
     last = Date.now(); const started = Date.now(); let keep = Date.now(), shown = 0;
     while (!complete) {
       if (acks.length) {
@@ -1524,10 +1430,26 @@ async function syncBracelet(log, auto = false) {
     }
   } finally {
     await flush();
+    // Recalage des mesures à horloge fausse (bracelet redémarré après une batterie vide) : elles se suivent
+    // avec les bons écarts entre elles, et la plus récente a été enregistrée juste avant cette synchro.
+    // On décale donc tout le bloc pour que sa dernière mesure tombe à l'heure de la synchro.
+    if (bad.length) {
+      const maxQ = Math.max(...bad.map(r => r.ts)), off = syncWall - maxQ;
+      const fixed = bad.map(r => ({...r, ts: r.ts + off})).filter(r => r.ts > (lastTsBefore || 0) && r.ts <= syncWall + 60);
+      if (fixed.length) {
+        const keep = {lastTs: state.lastTs, lastSteps: state.lastSteps, maxRid: state.maxRid}, validAdded = stats.added;
+        Object.assign(state, {lastTs: lastTsBefore, lastSteps: null, maxRid: null});  // bloc indépendant (pas de doublon, pas de trou)
+        const s = ingest(fixed, state, map);
+        if (validAdded) Object.assign(state, {lastTs: Math.max(keep.lastTs || 0, state.lastTs || 0), lastSteps: keep.lastSteps, maxRid: keep.maxRid});
+        stats.added += s.added; stats.repaired = s.added; stats.invalid -= s.added;
+        await persist(map, state); map.clear();
+      }
+    }
+    stats.lastData = state.lastTs ? isoLocal(state.lastTs * 1000) : null;
     for (const c of [ABORT_HISTORICAL, EXIT_HF]) { try { await send(c); } catch (e) {} }
-    try { alarmMsg = await maintainAlarm(send); } catch (e) {}
+    try { alarmMsg = await clearOldAlarm(send); } catch (e) {}
     dropped = asm.reduce((s, a) => s + a.dropped, 0);
-    state.syncs.push({date: isoLocal(Date.now()), recus: chunks, nouveaux: stats.added, doublons: stats.dup, trous: stats.gaps, redemarrages: stats.resets, dates_invalides: stats.invalid,
+    state.syncs.push({date: isoLocal(Date.now()), recus: chunks, nouveaux: stats.added, doublons: stats.dup, trous: stats.gaps, redemarrages: stats.resets, dates_invalides: stats.invalid, recales: stats.repaired, derniere: stats.lastData,
       complet: complete, rejetes: dropped, battery});
     state.syncs = state.syncs.slice(-200);
     await kvSet('state', state);
@@ -1651,7 +1573,11 @@ const mb = n => (n / 1048576).toLocaleString('fr-FR', {maximumFractionDigits: 1}
 function settings() {
   const el = document.createElement('div');
   el.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:30;display:grid;place-items:end center';
-  Promise.all([kvGet('profil'), kvGet('backup'), navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : null]).then(([p, bk, est]) => {
+  Promise.all([kvGet('profil'), kvGet('backup'), navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : null, getState()]).then(([p, bk, est, stt]) => {
+    const hist = (stt.syncs || []).slice(-6).reverse().map(s => `<div style="font-size:12px;padding:6px 0;border-top:1px solid var(--line)">
+      <b>${new Date(s.date).toLocaleString('fr-FR', {dateStyle: 'short', timeStyle: 'short'})}</b> · ${s.complet ? 'complète' : 'incomplète'} · reçues ${s.recus ?? '—'}
+      · nouvelles ${s.nouveaux ?? '—'} · déjà reçues ${s.doublons ?? 0}${s.redemarrages ? ' · bracelet redémarré' : ''}${s.recales ? ` · recalées ${s.recales}` : ''}
+      ${s.dates_invalides ? ` · ignorées ${s.dates_invalides}` : ''}${s.battery != null ? ` · batterie ${s.battery} %` : ''}${s.derniere ? `<br>dernière mesure : ${new Date(s.derniere).toLocaleString('fr-FR', {dateStyle: 'short', timeStyle: 'short'})}` : ''}</div>`).join('');
     p = p || {}; bk = bk || {};
     const inp = (id, label, type, value, extra = '') => `<label style="display:block;margin:10px 0 4px;font-size:12px;color:var(--muted)">${label}</label>
       <input ${id} type="${type}" value="${value ?? ''}" ${extra} style="width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit">`;
@@ -1671,7 +1597,8 @@ function settings() {
       ${btn('bk', 'Activer et sauvegarder maintenant', true)}${btn('rs', 'Restaurer depuis GitHub')}
       ${h('Fichier')}${btn('exp', 'Sauvegarder dans un fichier')}${btn('imp', 'Importer un fichier (PC ou sauvegarde)')}
       <input id="file" type="file" style="display:none">
-      <p style="font-size:12px;color:var(--muted);margin-top:14px">${est ? `Espace utilisé dans le téléphone : ${mb(est.usage || 0)}` : ''}</p>
+      ${h('Dernières synchros')}${hist || '<p style="font-size:12px;color:var(--muted)">Aucune synchro pour l’instant.</p>'}
+      <p style="font-size:12px;color:var(--muted);margin-top:14px">${est ? `Espace utilisé dans le téléphone : ${mb(est.usage || 0)}` : ''}${window.WHOOP_VERSION ? ' · version ' + window.WHOOP_VERSION : ''}</p>
       <p id="msg" style="font-size:13px;margin-top:10px"></p></div>`;
     const msg = t => el.querySelector('#msg').textContent = t;
     el.querySelector('#x').onclick = () => el.remove();
@@ -1706,8 +1633,6 @@ async function start() {
   window.D_DATA = compute(raw, state, profil);
   window.D_JOURNAL = (await kvGet('journal')) || {};
   window.WHOOP_SAVE_JOURNAL = j => kvSet('journal', j);  // sauvegardé sur GitHub à la prochaine synchro (etat.json)
-  window.D_ALARM = (await kvGet('alarm')) || null;
-  window.WHOOP_ALARM = (action, opts) => alarmCommand(action, opts, t => window.sheet && window.sheet('Réveil', [t]));
   prune(raw, window.D_DATA.sleeps).catch(() => {});
   window.WHOOP_SERVER = true;  // affiche le bouton ↻ de l'interface
   const ui = document.getElementById('ui'), s = document.createElement('script');
@@ -1723,9 +1648,11 @@ async function start() {
       try { lock && lock.release(); } catch (e) {}
       const lines = [`${r.added} nouvelles mesures · ${r.gaps ? r.gaps + ' manquantes' : 'aucune perte'}${r.battery != null ? ' · batterie ' + r.battery + ' %' : ''}`,
         ...(r.resets ? ['bracelet redémarré (batterie vidée ?) : numérotation reprise, rien de perdu'] : []),
-        ...(r.invalid ? [`${r.invalid} mesures ignorées : horloge du bracelet pas à l’heure (corrigée pour la suite)`] : []),
+        ...(r.repaired ? [`${r.repaired} mesures recalées : l’horloge du bracelet s’était remise à zéro (remise à l’heure)`] : []),
+        ...(r.invalid > 0 ? [`${r.invalid} mesures ignorées : date impossible`] : []),
+        ...(r.lastData ? [`dernière mesure : ${new Date(r.lastData).toLocaleString('fr-FR', {dateStyle: 'medium', timeStyle: 'short'})}`] : []),
         ...(!r.added && !r.dup && !r.invalid ? ['le bracelet n’avait rien de nouveau en mémoire'] : []),
-        ...(r.alarmMsg ? ['⏰ ' + r.alarmMsg] : [])];
+        ...(r.alarmMsg ? [r.alarmMsg] : [])];
       window.sheet(r.complete ? 'Synchro terminée ✓' : 'Synchro partielle', lines);
       try {
         const b = await backupGitHub(t => window.sheet('Sauvegarde automatique…', [t]));
