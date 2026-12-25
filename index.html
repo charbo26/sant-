@@ -1025,7 +1025,7 @@ document.getElementById('foot').innerHTML = (s.last ? `Dernière synchro ${new D
   + (nextSync ? `<br>Prochaine synchro au plus tard le ${nextSync.toLocaleDateString('fr-FR', {weekday: 'long', day: 'numeric', month: 'long'})} (mémoire du bracelet ≈ 14 jours)` : '');
 route();
 </script>
-<script>window.WHOOP_VERSION='20/11/2026 10:05'</script>
+<script>window.WHOOP_VERSION='25/12/2026 11:48'</script>
 <script>
 // iphone_moteur.js - Version 100 % iPhone de l'appli WHOOP (navigateur Bluefy, Web Bluetooth).
 // Connexion directe au bracelet, téléchargement de sa mémoire, stockage dans le téléphone (IndexedDB)
@@ -1119,17 +1119,36 @@ function putMinutes(map) {
 const DEFAULT_STATE = {maxRid: null, lastSteps: null, lastTs: null, measures: 0, gaps: 0, syncs: []};
 async function getState() { return Object.assign({}, DEFAULT_STATE, await kvGet('state') || {}); }
 
+// Heure réelle de chaque mesure. Le bracelet envoie sa propre heure au début de chaque synchro (paquets METADATA) :
+// offset = heure du téléphone - heure du bracelet. Si son horloge est fausse (batterie vidée), les mesures prises
+// depuis le redémarrage sont décalées d'autant ; celles d'avant la panne, encore à la bonne heure, ne bougent pas.
+// À appeler dans l'ordre d'arrivée. ctx = {offset, wrong, prev} est conservé pendant toute la synchro.
+const MIN_TS = 1735689600;  // 01/01/2025 : une date antérieure est forcément fausse
+const CLOCK_TOL = 120;      // en dessous de 2 min d'écart, l'horloge est considérée à l'heure
+const REPLAY = 5000;        // numéro juste en dessous du dernier reçu = bloc renvoyé, pas un redémarrage
+function placeRecords(recs, state, ctx) {
+  if (!ctx.offset) return;
+  const now = Date.now() / 1000;
+  for (const r of recs) {
+    const raw = r.ts;
+    if (!ctx.wrong) {
+      const reset = state.maxRid != null && r.rid <= state.maxRid - REPLAY;
+      const back = ctx.prev != null ? raw < ctx.prev - 5 : state.lastTs != null && raw < state.lastTs - 5 && (reset || r.rid > state.maxRid);
+      const sameClock = state.clockOffset && Math.abs(state.clockOffset - ctx.offset) < CLOCK_TOL;  // horloge déjà fausse à la synchro d'avant
+      if (raw < MIN_TS || raw > now + CLOCK_TOL || back || reset || sameClock) ctx.wrong = true;
+    }
+    ctx.prev = raw;
+    if (ctx.wrong) { r.ts = raw + ctx.offset; ctx.shifted++; }
+  }
+}
 // Ajoute des secondes décodées : contrôle de la numérotation (trous), doublons ignorés, agrégation par minute
-const MIN_TS = 1735689600;  // 01/01/2025 : avant, l'horloge du bracelet n'est pas à l'heure (batterie vidée)
 function ingest(recs, state, map, bad = null) {
   let dup = 0, gaps = 0, added = 0, invalid = 0, resets = 0;
-  const maxTs = Date.now() / 1000 + 86400;
+  const maxTs = Date.now() / 1000 + CLOCK_TOL;
   recs.sort((a, b) => a.ts - b.ts || a.rid - b.rid);  // ordre chronologique
   for (const r of recs) {
-    if (r.ts < MIN_TS || r.ts > maxTs) { invalid++; if (bad) bad.push(r); continue; }  // date impossible : mise de côté (recalée en fin de synchro)
-    // Doublon = mesure déjà reçue (même heure ou plus ancienne). On ne se fie plus seulement au numéro :
-    // après une batterie vide, le bracelet redémarre et renumérote ses mesures à partir de zéro.
-    if (state.lastTs != null && r.ts <= state.lastTs + 0.2) { dup++; continue; }
+    if (r.ts < MIN_TS || r.ts > maxTs) { invalid++; if (bad) bad.push(r); continue; }  // date impossible : mise de côté
+    if (state.lastTs != null ? r.ts <= state.lastTs + 0.2 : state.maxRid != null && r.rid <= state.maxRid && r.rid > state.maxRid - REPLAY) { dup++; continue; }
     if (state.maxRid != null && r.rid <= state.maxRid) resets++;  // numérotation repartie de zéro : pas un trou
     else if (state.maxRid != null && r.rid > state.maxRid + 1) gaps += r.rid - state.maxRid - 1;
     state.maxRid = r.rid; state.measures++; added++;
@@ -1330,8 +1349,9 @@ function compute(raw, state, profil) {
 // ---------------------------------------------------------------- synchro Bluetooth directe
 const fmtN = n => n.toLocaleString('fr-FR');
 const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+let skipRemembered = false;  // connexion directe ratée : on repasse par la liste au prochain appui
 async function rememberedWhoop() {  // bracelet déjà autorisé : reconnexion sans passer par la liste (si le navigateur le permet)
-  try { return navigator.bluetooth.getDevices ? (await navigator.bluetooth.getDevices()).find(d => (d.name || '').startsWith('WHOOP')) || null : null; }
+  try { return !skipRemembered && navigator.bluetooth.getDevices ? (await navigator.bluetooth.getDevices()).find(d => (d.name || '').startsWith('WHOOP')) || null : null; }
   catch (e) { return null; }
 }
 async function persist(map, state) {  // minutes + état écrits dans UNE seule transaction (rapide et cohérent)
@@ -1343,23 +1363,28 @@ async function persist(map, state) {  // minutes + état écrits dans UNE seule 
     t.oncomplete = res; t.onerror = () => rej(t.error);
   });
 }
-async function connectWhoop(log, auto = false) {
+async function connectWhoop(log) {
   if (!navigator.bluetooth) throw new Error('Bluetooth indisponible : ouvre cette page dans l’app Bluefy.');
-  let device = await rememberedWhoop(), server = null;
-  if (device) {
-    log('Connexion au bracelet…');
-    try { server = await withTimeout(device.gatt.connect(), 12000, 'bracelet hors de portée'); } catch (e) { if (auto) throw e; device = null; }
-  }
+  let device = await rememberedWhoop();
+  const remembered = !!device;
   if (!device) {
     log('Choisis ton WHOOP dans la liste…');
     device = await navigator.bluetooth.requestDevice({filters: [{namePrefix: 'WHOOP'}], optionalServices: [SVC, 'battery_service']});
-    log('Connexion au bracelet…');
-    server = await device.gatt.connect();
   }
-  let battery = null;
-  try { battery = (await (await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level')).readValue()).getUint8(0); } catch (e) {}
-  const svc = await server.getPrimaryService(SVC), cmd = await svc.getCharacteristic(CMD);
-  return {server, svc, cmd, battery};
+  log('Connexion au bracelet…');
+  try {
+    // Le navigateur n'ouvre la liste que juste après un appui : si la connexion directe échoue, il faut appuyer de nouveau
+    const server = await withTimeout(device.gatt.connect(), 20000, 'le bracelet ne répond pas');
+    let battery = null;
+    try { battery = await withTimeout((async () => (await (await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level')).readValue()).getUint8(0))(), 5000, 'batterie'); } catch (e) {}
+    const svc = await withTimeout(server.getPrimaryService(SVC), 15000, 'le bracelet ne répond pas (services)');
+    const cmd = await withTimeout(svc.getCharacteristic(CMD), 10000, 'le bracelet ne répond pas (commandes)');
+    return {device, server, svc, cmd, battery};
+  } catch (e) {
+    try { device.gatt.disconnect(); } catch (err) {}
+    if (remembered) { skipRemembered = true; e.retry = true; }
+    throw e;
+  }
 }
 
 // Le réveil a été retiré de l'appli : s'il en reste un programmé dans le bracelet, on l'annule une fois.
@@ -1371,39 +1396,56 @@ async function clearOldAlarm(send) {
   return al.on ? 'ancien réveil du bracelet annulé' : null;
 }
 
-async function syncBracelet(log, auto = false) {
-  const {server, svc, cmd, battery} = await connectWhoop(log, auto);
-  const state = await getState(), map = new Map(), pending = [], acks = [], bad = [], lastTsBefore = state.lastTs;
-  let syncWall = Date.now() / 1000;
-  let complete = false, last = Date.now(), chunks = 0, dropped = 0, stats = {dup: 0, gaps: 0, added: 0, invalid: 0, resets: 0, repaired: 0}, wake = null;
-  let firstTs = null, lastRecTs = null, recs = 0, alarmMsg = null;
+async function syncBracelet(log) {
+  const {device, server, svc, cmd, battery} = await connectWhoop(log);
+  try { return await drainBracelet(log, device, svc, cmd, battery); }
+  finally { try { server.disconnect(); } catch (e) {} }  // toujours refermer, sinon la tentative suivante est bloquée
+}
+async function drainBracelet(log, device, svc, cmd, battery) {
+  const state = await getState(), map = new Map(), pending = [], acks = [], bad = [];
+  if (state.lastTs > Date.now() / 1000 + CLOCK_TOL) state.lastTs = null;  // repère dans le futur : il ferait tout passer pour déjà reçu
+  const ctx = {offset: null, wrong: false, prev: null, shifted: 0};
+  let complete = false, lost = false, answered = false, last = Date.now(), chunks = 0, dropped = 0, wake = null;
+  const stats = {dup: 0, gaps: 0, added: 0, invalid: 0, resets: 0};
+  let firstTs = null, lastRecTs = null, recs = 0, alarmMsg = null, clockOff = 0;
   const kick = () => { if (wake) { const w = wake; wake = null; w(); } };
+  if (device.addEventListener) device.addEventListener('gattserverdisconnected', () => { lost = true; kick(); });
   const asm = NOTIF.map(() => new Reassembler());
   const onFrame = f => {
     if (f.pt === PT_HISTORICAL) {
       chunks++; last = Date.now();
       if (f.sub === 18) { const r = decodeR18(f.payload); if (r) { pending.push(r); recs++; if (firstTs == null) firstTs = r.ts; lastRecTs = r.ts; } }
     } else if (f.pt === PT_METADATA) {
-      last = Date.now();
-      const kind = [1, 2, 3].includes(f.cmd) ? f.cmd : f.payload[0];
-      if (kind === 2 && f.payload.length >= 18) { acks.push(Array.from(f.payload.slice(10, 18))); kick(); }
+      last = Date.now(); answered = true;
+      const p = f.payload;
+      if (ctx.offset == null && p.length >= 4) {  // heure du bracelet, reçue avant la première mesure
+        clockOff = Date.now() / 1000 - ((p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0);
+        // même décalage qu'à la synchro d'avant (à la seconde près) : on garde la valeur exacte, sinon un bloc renvoyé serait compté deux fois
+        if (state.clockOffset && Math.abs(state.clockOffset - clockOff) < 5) clockOff = state.clockOffset;
+        ctx.offset = Math.abs(clockOff) > CLOCK_TOL ? clockOff : 0;
+      }
+      const kind = [1, 2, 3].includes(f.cmd) ? f.cmd : p[0];
+      if (kind === 2 && p.length >= 18) { acks.push(Array.from(p.slice(10, 18))); kick(); }
       else if (kind === 3) { complete = true; kick(); }
     }
   };
-  let subscribed = 0;
-  for (let i = 0; i < NOTIF.length; i++) {
+  log('Ouverture de la mémoire… si l’iPhone demande l’association, accepte.');
+  for (const i of [2, 0, 1, 3]) {  // 2 = canal des mesures, indispensable : testé en premier
     try {
-      const c = await svc.getCharacteristic(NOTIF[i]);
+      const c = await withTimeout(svc.getCharacteristic(NOTIF[i]), 10000, 'pas de réponse');
       c.addEventListener('characteristicvaluechanged', e => { const v = e.target.value; asm[i].feed(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)).forEach(onFrame); });
-      await c.startNotifications(); subscribed++;
-    } catch (e) { log('Canal ' + (i + 1) + ' refusé : ' + e.message); }
+      await withTimeout(c.startNotifications(), i === 2 ? 40000 : 10000, 'pas de réponse');  // sans appairage, l'attente peut être infinie
+    } catch (e) { if (i === 2 || lost) throw new Error('Le bracelet refuse l’accès à sa mémoire (appairage perdu).'); }
   }
-  if (!subscribed) { server.disconnect(); throw new Error('Le bracelet refuse l’accès à sa mémoire : mets-le en mode appairage (lumière bleue) et réessaie.'); }
-  const send = async (c, p) => { const b = encodeCmd(c, p); cmd.writeValueWithResponse ? await cmd.writeValueWithResponse(b) : await cmd.writeValue(b); };
+  const send = async (c, p) => { const b = encodeCmd(c, p); await withTimeout(cmd.writeValueWithResponse ? cmd.writeValueWithResponse(b) : cmd.writeValue(b), 10000, 'le bracelet ne répond plus'); };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const flush = async () => {  // on enregistre dans le téléphone AVANT de confirmer au bracelet
-    if (pending.length) { const s = ingest(pending.splice(0), state, map, bad); for (const k in s) stats[k] += s[k]; }
+    if (pending.length) {
+      const lot = pending.splice(0); placeRecords(lot, state, ctx);
+      const s = ingest(lot, state, map, bad); for (const k in s) stats[k] += s[k];
+    }
     if (map.size) { await persist(map, state); map.clear(); }
+    if (bad.length) await kvSet('quarantaine', ((await kvGet('quarantaine')) || []).concat(bad.splice(0)).slice(-100000));  // rien n'est jeté
   };
   const progress = started => {  // part de la période à rattraper déjà reçue + temps restant estimé
     if (firstTs == null) return `${fmtN(recs)} mesures reçues`;
@@ -1414,48 +1456,37 @@ async function syncBracelet(log, auto = false) {
   try {
     log('Lecture de la mémoire du bracelet…');
     await send(GET_HELLO); await sleep(600); await send(LINK_VALID);
-    // Remet l'horloge du bracelet à l'heure (elle peut repartir de zéro après une batterie vide) :
-    // SET_CLOCK = heure unix u32 + fuseau 0 (format whoop-vault, commands.py)
-    const now = Math.floor(Date.now() / 1000);
-    try { await send(SET_CLOCK, [now & 255, (now >>> 8) & 255, (now >>> 16) & 255, now >>> 24, 0]); } catch (e) {}
-    await send(ENTER_HF); await sleep(300); syncWall = Date.now() / 1000; await send(SEND_HISTORICAL);
+    await send(ENTER_HF); await sleep(300); await send(SEND_HISTORICAL);
     last = Date.now(); const started = Date.now(); let keep = Date.now(), shown = 0;
-    while (!complete) {
+    while (!lost && (!complete || acks.length)) {
       if (acks.length) {
         const a = acks.shift(); await flush(); await send(HISTORICAL_RESULT, [1, ...a]);
         if (Date.now() - shown > 400) { log(progress(started)); shown = Date.now(); }
-      } else await new Promise(r => { wake = r; setTimeout(r, 1000); });  // réveil immédiat dès qu'un bloc est complet
+      } else await new Promise(r => { wake = r; setTimeout(r, 1000); });  // relance immédiate dès qu'un bloc est complet
       if (Date.now() - keep > 5000) { await send(LINK_VALID); keep = Date.now(); }
       if (Date.now() - last > 30000 || Date.now() - started > 45 * 60000) break;
     }
   } finally {
     await flush();
-    // Recalage des mesures à horloge fausse (bracelet redémarré après une batterie vide) : elles se suivent
-    // avec les bons écarts entre elles, et la plus récente a été enregistrée juste avant cette synchro.
-    // On décale donc tout le bloc pour que sa dernière mesure tombe à l'heure de la synchro.
-    if (bad.length) {
-      const maxQ = Math.max(...bad.map(r => r.ts)), off = syncWall - maxQ;
-      const fixed = bad.map(r => ({...r, ts: r.ts + off})).filter(r => r.ts > (lastTsBefore || 0) && r.ts <= syncWall + 60);
-      if (fixed.length) {
-        const keep = {lastTs: state.lastTs, lastSteps: state.lastSteps, maxRid: state.maxRid}, validAdded = stats.added;
-        Object.assign(state, {lastTs: lastTsBefore, lastSteps: null, maxRid: null});  // bloc indépendant (pas de doublon, pas de trou)
-        const s = ingest(fixed, state, map);
-        if (validAdded) Object.assign(state, {lastTs: Math.max(keep.lastTs || 0, state.lastTs || 0), lastSteps: keep.lastSteps, maxRid: keep.maxRid});
-        stats.added += s.added; stats.repaired = s.added; stats.invalid -= s.added;
-        await persist(map, state); map.clear();
-      }
+    if (!lost) {
+      // Horloge fausse : remise à l'heure APRÈS la lecture (format whoop-vault). La synchro suivante mesure de nouveau
+      // l'écart : si la remise à l'heure n'a pas pris, les mesures restent bien placées grâce à clockOffset.
+      if (ctx.offset) { const n = Math.floor(Date.now() / 1000); try { await send(SET_CLOCK, [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24, 0]); } catch (e) {} }
+      for (const c of [ABORT_HISTORICAL, EXIT_HF]) { try { await send(c); } catch (e) { break; } }
+      try { alarmMsg = await clearOldAlarm(send); } catch (e) {}
     }
+    if (ctx.offset != null) state.clockOffset = ctx.offset;
     stats.lastData = state.lastTs ? isoLocal(state.lastTs * 1000) : null;
-    for (const c of [ABORT_HISTORICAL, EXIT_HF]) { try { await send(c); } catch (e) {} }
-    try { alarmMsg = await clearOldAlarm(send); } catch (e) {}
     dropped = asm.reduce((s, a) => s + a.dropped, 0);
-    state.syncs.push({date: isoLocal(Date.now()), recus: chunks, nouveaux: stats.added, doublons: stats.dup, trous: stats.gaps, redemarrages: stats.resets, dates_invalides: stats.invalid, recales: stats.repaired, derniere: stats.lastData,
-      complet: complete, rejetes: dropped, battery});
-    state.syncs = state.syncs.slice(-200);
+    if (answered || chunks) {
+      state.syncs.push({date: isoLocal(Date.now()), recus: chunks, nouveaux: stats.added, doublons: stats.dup, trous: stats.gaps, redemarrages: stats.resets,
+        dates_invalides: stats.invalid, recales: ctx.shifted, horloge: Math.round(clockOff), derniere: stats.lastData, complet: complete, rejetes: dropped, battery});
+      state.syncs = state.syncs.slice(-200);
+    }
     await kvSet('state', state);
-    try { server.disconnect(); } catch (e) {}
   }
-  return {complete, ...stats, battery, alarmMsg};
+  if (!answered && !chunks) throw new Error(lost ? 'Le bracelet a coupé la connexion.' : 'Le bracelet est connecté mais n’envoie rien (appairage perdu).');
+  return {complete, ...stats, battery, alarmMsg, shifted: ctx.shifted, clockOff: ctx.offset || 0, ambiguous: !!ctx.offset && !ctx.shifted && stats.added > 0};
 }
 
 // ---------------------------------------------------------------- format compact + compression
@@ -1573,10 +1604,11 @@ const mb = n => (n / 1048576).toLocaleString('fr-FR', {maximumFractionDigits: 1}
 function settings() {
   const el = document.createElement('div');
   el.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:30;display:grid;place-items:end center';
-  Promise.all([kvGet('profil'), kvGet('backup'), navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : null, getState()]).then(([p, bk, est, stt]) => {
+  Promise.all([kvGet('profil'), kvGet('backup'), navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : null, getState(), kvGet('echecs')]).then(([p, bk, est, stt, ko]) => {
+    const fails = (ko || []).slice().reverse().map(x => `<div style="font-size:12px;padding:6px 0;border-top:1px solid var(--line)"><b>${new Date(x.date).toLocaleString('fr-FR', {dateStyle: 'short', timeStyle: 'short'})}</b> · échec${x.auto ? ' (auto)' : ''} : ${String(x.message).replace(/[<>&]/g, '')}</div>`).join('');
     const hist = (stt.syncs || []).slice(-6).reverse().map(s => `<div style="font-size:12px;padding:6px 0;border-top:1px solid var(--line)">
       <b>${new Date(s.date).toLocaleString('fr-FR', {dateStyle: 'short', timeStyle: 'short'})}</b> · ${s.complet ? 'complète' : 'incomplète'} · reçues ${s.recus ?? '—'}
-      · nouvelles ${s.nouveaux ?? '—'} · déjà reçues ${s.doublons ?? 0}${s.redemarrages ? ' · bracelet redémarré' : ''}${s.recales ? ` · recalées ${s.recales}` : ''}
+      · nouvelles ${s.nouveaux ?? '—'} · déjà reçues ${s.doublons ?? 0}${s.redemarrages ? ' · bracelet redémarré' : ''}${s.recales ? ` · recalées ${s.recales}` : ''}${Math.abs(s.horloge || 0) > 120 ? ` · horloge décalée de ${Math.round(s.horloge / 60)} min` : ''}
       ${s.dates_invalides ? ` · ignorées ${s.dates_invalides}` : ''}${s.battery != null ? ` · batterie ${s.battery} %` : ''}${s.derniere ? `<br>dernière mesure : ${new Date(s.derniere).toLocaleString('fr-FR', {dateStyle: 'short', timeStyle: 'short'})}` : ''}</div>`).join('');
     p = p || {}; bk = bk || {};
     const inp = (id, label, type, value, extra = '') => `<label style="display:block;margin:10px 0 4px;font-size:12px;color:var(--muted)">${label}</label>
@@ -1597,7 +1629,7 @@ function settings() {
       ${btn('bk', 'Activer et sauvegarder maintenant', true)}${btn('rs', 'Restaurer depuis GitHub')}
       ${h('Fichier')}${btn('exp', 'Sauvegarder dans un fichier')}${btn('imp', 'Importer un fichier (PC ou sauvegarde)')}
       <input id="file" type="file" style="display:none">
-      ${h('Dernières synchros')}${hist || '<p style="font-size:12px;color:var(--muted)">Aucune synchro pour l’instant.</p>'}
+      ${h('Dernières synchros')}${hist || '<p style="font-size:12px;color:var(--muted)">Aucune synchro pour l’instant.</p>'}${fails ? h('Derniers échecs') + fails : ''}
       <p style="font-size:12px;color:var(--muted);margin-top:14px">${est ? `Espace utilisé dans le téléphone : ${mb(est.usage || 0)}` : ''}${window.WHOOP_VERSION ? ' · version ' + window.WHOOP_VERSION : ''}</p>
       <p id="msg" style="font-size:13px;margin-top:10px"></p></div>`;
     const msg = t => el.querySelector('#msg').textContent = t;
@@ -1637,19 +1669,23 @@ async function start() {
   window.WHOOP_SERVER = true;  // affiche le bouton ↻ de l'interface
   const ui = document.getElementById('ui'), s = document.createElement('script');
   s.textContent = ui.textContent; document.body.appendChild(s);
+  const showErr = (title, lines) => { window.sheet(title, lines); clearTimeout(window.__sheetT); window.__sheetT = setTimeout(() => window.sheet('', [], false), 20000); };
   window.startSync = async (auto = false) => {
-    if (window.__syncing) return; window.__syncing = true;
-    let lock = null;  // garde l'écran allumé pendant la synchro (sinon iOS coupe le Bluetooth de la page)
-    try { lock = navigator.wakeLock ? await navigator.wakeLock.request('screen') : null; } catch (e) {}
-    const keepNote = lock ? 'écran maintenu allumé, tu peux poser le téléphone' : 'garde l’appli ouverte pendant la synchro';
+    if (window.__syncing) return; window.__syncing = true; clearTimeout(window.__sheetT);
+    // Écran allumé pendant la synchro (sinon iOS coupe le Bluetooth). Sans attendre : la liste des bracelets
+    // doit s'ouvrir juste après l'appui sur ↻, sinon le navigateur la refuse.
+    let lock = null; if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { if (window.__syncing) lock = l; else l.release(); }).catch(() => {});
+    const unlock = () => { try { lock && lock.release(); } catch (e) {} };
     document.querySelector('.syncb') && document.querySelector('.syncb').classList.add('spin');
     try {
-      const r = await syncBracelet(t => window.sheet(auto ? 'Synchro automatique…' : 'Synchronisation du bracelet…', [t, keepNote]), auto);
-      try { lock && lock.release(); } catch (e) {}
-      const lines = [`${r.added} nouvelles mesures · ${r.gaps ? r.gaps + ' manquantes' : 'aucune perte'}${r.battery != null ? ' · batterie ' + r.battery + ' %' : ''}`,
-        ...(r.resets ? ['bracelet redémarré (batterie vidée ?) : numérotation reprise, rien de perdu'] : []),
-        ...(r.repaired ? [`${r.repaired} mesures recalées : l’horloge du bracelet s’était remise à zéro (remise à l’heure)`] : []),
-        ...(r.invalid > 0 ? [`${r.invalid} mesures ignorées : date impossible`] : []),
+      const r = await syncBracelet(t => window.sheet(auto ? 'Synchro automatique…' : 'Synchronisation du bracelet…', [t, 'garde l’appli ouverte et le bracelet tout près']));
+      const h = Math.abs(r.clockOff), dur = h > 5 * 365 * 86400 ? 'remise à zéro' : `décalée de ${h >= 5400 ? Math.round(h / 3600) + ' h' : Math.round(h / 60) + ' min'}`;
+      const lines = [`${r.added} nouvelles mesures${r.gaps ? ' · ' + r.gaps + ' manquantes' : ''}${r.battery != null ? ' · batterie ' + r.battery + ' %' : ''}`,
+        ...(!r.complete ? ['connexion coupée avant la fin : appuie de nouveau sur ↻ pour recevoir la suite'] : []),
+        ...(r.dup ? [`${r.dup} déjà reçues`] : []),
+        ...(r.shifted ? [`horloge du bracelet ${dur} : ${r.shifted} mesures replacées à la bonne heure`] : []),
+        ...(r.ambiguous ? [`horloge du bracelet ${dur} : des mesures peuvent être datées trop tôt`] : []),
+        ...(r.invalid ? [`${r.invalid} mesures mises de côté : date impossible`] : []),
         ...(r.lastData ? [`dernière mesure : ${new Date(r.lastData).toLocaleString('fr-FR', {dateStyle: 'medium', timeStyle: 'short'})}`] : []),
         ...(!r.added && !r.dup && !r.invalid ? ['le bracelet n’avait rien de nouveau en mémoire'] : []),
         ...(r.alarmMsg ? [r.alarmMsg] : [])];
@@ -1659,16 +1695,18 @@ async function start() {
         lines.push(b ? `sauvegardé sur GitHub ✓ (${mb(b.bytes)})` : 'sauvegarde auto non configurée (Réglages)');
       } catch (e) { lines.push('sauvegarde GitHub échouée : ' + e.message); }
       window.sheet(r.complete ? 'Synchro terminée ✓' : 'Synchro partielle', lines);
-      setTimeout(() => location.reload(), 2200);
+      unlock(); setTimeout(() => location.reload(), 4000);
     } catch (e) {
-      try { lock && lock.release(); } catch (err) {}
+      unlock();
       window.__syncing = false; document.querySelector('.syncb') && document.querySelector('.syncb').classList.remove('spin');
-      if (auto) { window.sheet('', [], false); return; }  // synchro auto ratée (bracelet loin) : on ne dérange pas
       const m = String(e && e.message || e);
-      const hint = /cancel|annul|no device|aucun/i.test(m) ? 'Aucun WHOOP choisi. S’il n’apparaît pas dans la liste : recharge-le (au moins 10 min), approche-le du téléphone et vérifie que le Bluetooth est activé.'
-        : /refuse|auth|secur|insufficient|encrypt/i.test(m) ? 'Le bracelet a oublié l’appairage : Réglages iPhone > Bluetooth > WHOOP (i) > Oublier cet appareil, puis mets le bracelet en mode bleu et réessaie.'
-        : /portée|timeout|time out|connect|disconnect|gatt|network/i.test(m) ? 'Connexion perdue : garde le bracelet tout près du téléphone, chargé, et réessaie.' : '';
-      window.sheet('Synchro impossible', [m, hint].filter(Boolean)); setTimeout(() => window.sheet('', [], false), 15000);
+      try { await kvSet('echecs', ((await kvGet('echecs')) || []).concat({date: isoLocal(Date.now()), auto, message: m}).slice(-5)); } catch (err) {}
+      const hint = /gesture|user activation/i.test(m) ? 'Appuie une nouvelle fois sur ↻.'
+        : /cancel|annul|no device|aucun/i.test(m) ? 'Aucun WHOOP choisi. S’il n’apparaît pas dans la liste : recharge-le 10 min, approche-le et vérifie que le Bluetooth est activé.'
+        : /refuse|appairage|auth|insufficient|encrypt/i.test(m) ? 'Réglages iPhone > Bluetooth > WHOOP (i) > Oublier cet appareil, puis mets le bracelet en mode bleu et appuie sur ↻.'
+        : e && e.retry ? 'Approche le bracelet, puis appuie de nouveau sur ↻ : la liste s’ouvrira pour le choisir.'
+        : 'Garde le bracelet chargé, tout près du téléphone, et appuie de nouveau sur ↻.';
+      showErr(auto ? 'Synchro automatique impossible' : 'Synchro impossible', [m, hint]);
     }
   };
   // Synchro automatique : une fois à l'ouverture de l'appli, puis seulement si on y revient après 20 min d'absence.
@@ -1691,7 +1729,7 @@ async function start() {
   if (window.WHOOP_VERSION) foot.appendChild(Object.assign(document.createElement('div'), {textContent: 'version ' + window.WHOOP_VERSION, style: 'opacity:.6'}));
   if (!raw.length) settings();
 }
-window.WHOOP_ENGINE = {decodeR18, decodeFrame, encodeCmd, Reassembler, ingest, compute, newMin, start, DEFAULT_STATE,
+window.WHOOP_ENGINE = {placeRecords, decodeR18, decodeFrame, encodeCmd, Reassembler, ingest, compute, newMin, start, DEFAULT_STATE,
   packMin, unpackMin, gzip, gunzip, byDayMinutes};
 if (!window.WHOOP_TEST) start().catch(e => { document.getElementById('app').innerHTML = '<div class="card">Erreur au démarrage : ' + e.message + '</div>'; });
 })();
